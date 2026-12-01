@@ -82,12 +82,13 @@
 
 <!-- 基礎・実装・発展1・発展2 の順に進め、できたところまで書いて提出します。 -->
 
-- どこまで進んだか：基礎まで完了。実装・発展1・発展2 は未実施（基礎の記録を終えた段階）。
+- どこまで進んだか：基礎・実装まで完了。発展1・発展2 は未実施（実装の記録を終えた段階）。
 - やったこと：
   - 公式の problem.md（lectures/07）を読み、演習の STEP 1〜6 と宿題 4 レベルの手順・記録項目を確認した
   - 発展1 の手順 1（最小の 1 リクエスト）を、手元の環境から Gemini API に対して実施し、応答の形を確認した（詳細は発展1 の記録）
   - 発展1 の Lambda コード（`index.py` の Gemini 接続版）と `lambda.tf` への追加分、発展2 の `lambda_alias.tf` と変数・出力の追加分、`terraform.tfvars` の記入テンプレートを、`problem.md` の手順どおりに準備した（`reference/` に保存。AWS への適用はしていない）。Gemini 接続版のコードは、ローカルのスタンプを使って動作確認（会話履歴の役割変換・入力チェック）まで済ませた
   - 基礎の月額試算を、STEP 5 のログの実トークン数と Amazon Bedrock の料金ページ（2026-12-01 確認）で計算した（下の基礎の記録）
+  - 実装として、`terraform.tfvars` の `model_id` を `us.amazon.nova-micro-v1:0` に変え、plan の差分を読んで再デプロイし、同じ質問で動作を確かめたうえで、元に戻して再デプロイした（下の実装の記録）
 - 基礎の記録（動作・公開範囲・構成・月額試算。実装・発展1・発展2 は下の欄に書きます）：
   - 動作：確認済み。公開 URL でサインインし、ブラウザから「こんにちは」を送信すると「こんにちは！今日はどのようなお手伝いができますか？何か質問があれば、遠慮なく聞いてくださいね。元気に過ごせていますか？」と返った（2026-12-01 14:21）。本人のスマホからも同じ質問で応答を確認した（14:19）。ログインせずに chat API を呼ぶと 401 Unauthorized が返り、Lambda は呼ばれなかった。サインインは本人がスマホで実施し、ブラウザでは 1Password の保存済みログインでサインインした。
   - 公開範囲：画面と API は Cognito で認証し、ログインできるのは `terraform.tfvars` の `allowed_emails` に書いたアドレスだけ。サインアップはできない（画面に Create Account のタブはない）。ログインせずに API を呼ぶと、API Gateway が 401 を返す。Lambda は呼ばれない。
@@ -98,9 +99,38 @@
 
 ### 実装 の記録
 
-<!-- 実装まで進んだら書きます。 -->
+- 変更理由：`terraform.tfvars` の `model_id` を `us.amazon.nova-lite-v1:0` から `us.amazon.nova-micro-v1:0` に変え、モデルを 1 か所だけ変更したときの差分と動作を確かめるため。Nova Micro は Nova Lite より軽量・安価なモデルで、Amazon Bedrock の料金ページ（2026-12-01 確認）では入力 $0.035 / 100万トークン、出力 $0.14 / 100万トークン（Lite は入力 $0.06、出力 $0.24）。
+- plan の差分（`terraform plan -out=day7.tfplan`、最後の行は `Plan: 0 to add, 1 to change, 0 to destroy.`）：
 
-- 未実施（デプロイ後に、`terraform.tfvars` の `model_id` を `us.amazon.nova-micro-v1:0` に変える変更で実施する予定。変更理由・差分・結果・戻し方は、そのときに書く）
+```text
+  # aws_lambda_function.chat will be updated in-place
+  ~ resource "aws_lambda_function" "chat" {
+        id                             = "simplechat-chat"
+        tags                           = {}
+        # (32 unchanged attributes hidden)
+
+      ~ environment {
+          ~ variables = {
+              ~ "MODEL_ID"                = "us.amazon.nova-lite-v1:0" -> "us.amazon.nova-micro-v1:0"
+                # (1 unchanged element hidden)
+            }
+        }
+
+        # (3 unchanged blocks hidden)
+    }
+```
+
+- 適用の結果：`terraform apply day7.tfplan` で `Apply complete! Resources: 0 added, 1 changed, 0 destroyed.` となり、`terraform output model_id` が `us.amazon.nova-micro-v1:0` になった。想定外の削除・置換はなかった。
+- 動作の結果（同じ質問「こんにちは」、会話をクリアしてから送信、2026-12-01 14:54）：応答は「こんにちは！今日はどんなことをお手伝いできますか？質問があれば遠慮なく教えてください。」と返った。Lite の応答（「こんにちは！今日はどのようなお手伝いができますか？何か質問があれば、遠慮なく聞いてくださいね。元気に過ごせていますか？」）より少し短く、語尾の「ね」や最後の問いかけがないぶん簡潔だった。ログは次のとおり。
+
+```text
+2026-12-01T05:54:01.308000+00:00 2026/12/01/[$LATEST]d3f19412e20b46549f5491b4da8dd33a Using model: us.amazon.nova-micro-v1:0
+2026-12-01T05:54:01.999000+00:00 2026/12/01/[$LATEST]d3f19412e20b46549f5491b4da8dd33a Bedrock response: {"output": {"message": {"content": [{"text": "こんにちは！今日はどんなことをお手伝いできますか？質問があれば遠慮なく教えてください。"}], "role": "assistant"}}, "stopReason": "end_turn", "usage": {"inputTokens": 2, "outputTokens": 23, "totalTokens": 25, "cacheReadInputTokenCount": 0, "cacheWriteInputTokenCount": 0}}
+2026-12-01T05:54:02.008000+00:00 2026/12/01/[$LATEST]d3f19412e20b46549f5491b4da8dd33a REPORT RequestId: 1b653240-3967-4efa-ad24-06359a02e0f9	Duration: 2425.14 ms	Billed Duration: 2740 ms	Memory Size: 128 MB	Max Memory Used: 90 MB	Init Duration: 314.12 ms
+```
+
+- トークン数と料金の比較（同じ質問「こんにちは」、会話をクリアした状態）：Lite は入力 2・出力 36・合計 38 トークン、Micro は入力 2・出力 23・合計 25 トークン。Micro の方が出力が短かった。20,000 回/月で計算すると、Lite は推論 $0.18/月、Micro は入力 20,000 × 2 × $0.035 / 100万 = $0.0014、出力 20,000 × 23 × $0.14 / 100万 = $0.0644、合計 $0.0658 ≒ $0.07/月。同じトークン数（入力 2・出力 36）で比べると Micro は $0.10/月で、Lite の約 57% になる。実行時間は、Micro がコールドスタートで Duration 2425.14 ms（Init Duration 314.12 ms）で、Lite のコールドスタート（2553.34 ms、Init 371.94 ms）と同程度だった。なお、Lite の暖かい起動は 639.86 ms で、コールドスタートの方が 4 倍ほど遅い。
+- 戻し方：`terraform.tfvars` の `model_id` を `us.amazon.nova-lite-v1:0` に戻し（コメントアウトしていた行を元に戻した）、`terraform plan -out=day7.tfplan` で差分（`MODEL_ID` が micro から lite に戻る 1 か所の更新、`Plan: 0 to add, 1 to change, 0 to destroy.`）を読んでから `terraform apply day7.tfplan` で再デプロイした。`Apply complete! Resources: 0 added, 1 changed, 0 destroyed.` となり、`terraform output model_id` が `us.amazon.nova-lite-v1:0` に戻った。戻したあとに同じ質問「こんにちは」を送ると、ログの `Using model:` が `us.amazon.nova-lite-v1:0` に戻っていることを確かめた（2026-12-01 15:00、入力 2・出力 30・合計 32 トークン、Duration 2663.94 ms、Init Duration 360.11 ms）。
 
 ### 発展1 の記録
 
