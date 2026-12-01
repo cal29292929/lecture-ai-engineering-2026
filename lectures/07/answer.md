@@ -82,13 +82,14 @@
 
 <!-- 基礎・実装・発展1・発展2 の順に進め、できたところまで書いて提出します。 -->
 
-- どこまで進んだか：基礎・実装まで完了。発展1・発展2 は未実施（実装の記録を終えた段階）。
+- どこまで進んだか：基礎・実装・発展1まで完了。発展2 は未実施（発展1の記録を終えた段階）。
 - やったこと：
   - 公式の problem.md（lectures/07）を読み、演習の STEP 1〜6 と宿題 4 レベルの手順・記録項目を確認した
   - 発展1 の手順 1（最小の 1 リクエスト）を、手元の環境から Gemini API に対して実施し、応答の形を確認した（詳細は発展1 の記録）
   - 発展1 の Lambda コード（`index.py` の Gemini 接続版）と `lambda.tf` への追加分、発展2 の `lambda_alias.tf` と変数・出力の追加分、`terraform.tfvars` の記入テンプレートを、`problem.md` の手順どおりに準備した（`reference/` に保存。AWS への適用はしていない）。Gemini 接続版のコードは、ローカルのスタンプを使って動作確認（会話履歴の役割変換・入力チェック）まで済ませた
   - 基礎の月額試算を、STEP 5 のログの実トークン数と Amazon Bedrock の料金ページ（2026-12-01 確認）で計算した（下の基礎の記録）
   - 実装として、`terraform.tfvars` の `model_id` を `us.amazon.nova-micro-v1:0` に変え、plan の差分を読んで再デプロイし、同じ質問で動作を確かめたうえで、元に戻して再デプロイした（下の実装の記録）
+  - 発展1として、LLM の接続先を Gemini API（`gemini-3.5-flash-lite`）に変え、plan の差分を読んで再デプロイし、同じ質問で動作を確かめたうえで、Bedrock に戻して再デプロイした（下の発展1の記録）。API キーは Secrets Manager に保存し、コードや answer.md には書いていない
 - 基礎の記録（動作・公開範囲・構成・月額試算。実装・発展1・発展2 は下の欄に書きます）：
   - 動作：確認済み。公開 URL でサインインし、ブラウザから「こんにちは」を送信すると「こんにちは！今日はどのようなお手伝いができますか？何か質問があれば、遠慮なく聞いてくださいね。元気に過ごせていますか？」と返った（2026-12-01 14:21）。本人のスマホからも同じ質問で応答を確認した（14:19）。ログインせずに chat API を呼ぶと 401 Unauthorized が返り、Lambda は呼ばれなかった。サインインは本人がスマホで実施し、ブラウザでは 1Password の保存済みログインでサインインした。
   - 公開範囲：画面と API は Cognito で認証し、ログインできるのは `terraform.tfvars` の `allowed_emails` に書いたアドレスだけ。サインアップはできない（画面に Create Account のタブはない）。ログインせずに API を呼ぶと、API Gateway が 401 を返す。Lambda は呼ばれない。
@@ -134,14 +135,64 @@
 
 ### 発展1 の記録
 
-<!-- 発展1 まで進んだら書きます。API キーは書きません。 -->
+- 変更内容：LLM の接続先を Amazon Bedrock（`us.amazon.nova-lite-v1:0`）から Gemini API（`gemini-3.5-flash-lite`）に変えた。`simplechat/lambda/index.py` を Gemini API 接続版に差し替え（`invoke_bedrock(...)` を `invoke_gemini(...)` に置き換え、`urllib.request` で `generateContent` を呼ぶ。会話履歴の `assistant` は Gemini に送るときだけ `model` に変える）、`simplechat/terraform/lambda.tf` に Secrets Manager の参照（`data "aws_secretsmanager_secret" "gemini_api_key"`、シークレット名 `simplechat/gemini-api-key`）と `secretsmanager:GetSecretValue` 権限（`aws_iam_role_policy.chat_lambda_secrets`）、`aws_lambda_function.chat` の環境変数 `GEMINI_SECRET_ARN` を追加し、`terraform.tfvars` の `model_id` を `gemini-3.5-flash-lite` に変えた。API キーは Terraform を通さず、AWS CLI で Secrets Manager に保存した（キーの値はコード・Terraform・answer.md のどこにも書かない）。
+- 失敗と修正（キーの差し替え）：最初に使ったキーでは、最小リクエストが HTTP 402（`RESOURCE_EXHAUSTED`、「Your prepayment credits are depleted」）で失敗した。キーの認証自体は通ったが、そのキーに紐づく Google AI Studio プロジェクトのプリペイドクレジットが使い果たされていたため、Gemini API を呼べなかった。2本目のキーでは HTTP 401（`UNAUTHENTICATED`、`ACCESS_TOKEN_TYPE_UNSUPPORTED`）で失敗し、キー自体が Gemini API の API キーとして受け付けられなかった。3本目のキー（別プロジェクトで発行したもの）に差し替えたところ、最小リクエストが HTTP 200 で成功した。シークレットは `put-secret-value` で更新した（キー値は Secrets Manager の中にだけある）。
+- 最小リクエストの結果（`curl` で `POST https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent`、ヘッダー `x-goog-api-key`、本文は「桃太郎の話を3行で教えて」、2026-12-01 16:10）：HTTP 200、`modelVersion` は `gemini-3.5-flash-lite`、`finishReason` は `STOP`。回答は3行で返った（「1. 昔々おあさんか川から拾った桃から生まれた桃太郎が、犬・猿・キジを仲間にする。2. 鬼ヶ島へ渡り、仲間たちと協力して悪さをする鬼たちを成敗する。3. 宝物を持って村へ帰り、おじいさんやおばあさんと幸せに暮らした。」）。`usageMetadata` は入力 9・出力 78・合計 87 トークン。Bedrock との違い：呼び出し先が `generateContent`、認証が `x-goog-api-key` ヘッダー、履歴の役割が `user`・`model`、本文が `parts`、生成設定が `generationConfig`、回答が `candidates[0].content.parts[0].text`、トークン数が `usageMetadata`。
+- plan の差分（`terraform plan -out=day7_gemini.tfplan`、最後の行は `Plan: 1 to add, 1 to change, 0 to destroy.`）：
 
-- 接続先と、使ったモデル：Gemini API / gemini-3.5-flash-lite（最小リクエストの事前確認のみ。Lambda への組み込みと再デプロイは未実施）
-- API の仕様（認証・リクエストとレスポンスの形）：`POST https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent`、認証はヘッダー `x-goog-api-key`。リクエストは `{"contents":[{"role":"user","parts":[{"text":"..."}]}]}` で、会話履歴の `assistant` は送るときだけ `model` に読み替える。生成の設定は `generationConfig`（`maxOutputTokens`・`temperature` など）。レスポンスの本文は `candidates[0].content.parts[0].text`、トークン数は `usageMetadata`（`promptTokenCount` / `candidatesTokenCount` / `totalTokenCount`）
-- API キーの渡し方：problem.md の手順どおり、AWS CLI で Secrets Manager（`simplechat/gemini-api-key`）に保存し、Lambda にはシークレットの ARN だけを環境変数で渡して、実行時に `GetSecretValue` で読む予定（Terraform の変数や state には残さない）。シークレットの作成はデプロイ時に行う
-- 観測した失敗と、その原因・修正の根拠：最小リクエストでは失敗なし（HTTP 200）。「桃太郎の話を3行で教えて」に対し、回答は 1 行で返った（行数の指示は厳密には守られなかった）
-- 動作の結果（Lambda のログなど）：手元からの最小リクエストで、入力 9 トークン・出力 37 トークン、`finishReason` は `STOP`。Lambda のログは未実施
-- 元に戻した結果（発展2 に進む場合。plan の最後の行と、ログの `Using model:`）：未実施
+```text
+  # aws_iam_role_policy.chat_lambda_secrets will be created
+  + resource "aws_iam_role_policy" "chat_lambda_secrets" {
+      + id          = (known after apply)
+      + name        = "secretsmanager-read-gemini"
+      + name_prefix = (known after apply)
+      + policy      = jsonencode(
+            {
+              + Statement = [
+                  + {
+                      + Action   = "secretsmanager:GetSecretValue"
+                      + Effect   = "Allow"
+                      + Resource = "arn:aws:secretsmanager:us-east-1:<ACCOUNT_ID>:secret:simplechat/gemini-api-key-uEYu3t"
+                    },
+                ]
+              + Version   = "2012-10-17"
+            }
+        )
+      + role        = "simplechat-chat-lambda-role"
+    }
+
+  # aws_lambda_function.chat will be updated in-place
+  ~ resource "aws_lambda_function" "chat" {
+        id                             = "simplechat-chat"
+      ~ last_modified                  = "2026-12-01T05:59:37.000+0000" -> (known after apply)
+      ~ source_code_hash               = "97za2F2JQ5p2DkQFhVZZKgsRebHPG5rElraaqnXIPoM=" -> "gFEqhq6Tw9/rbIZhCqrFmcpUVzU7PMoiM71i/0pUBiU="
+        tags                           = {}
+        # (30 unchanged attributes hidden)
+
+      ~ environment {
+          ~ variables = {
+              + "GEMINI_SECRET_ARN"       = "arn:aws:secretsmanager:us-east-1:<ACCOUNT_ID>:secret:simplechat/gemini-api-key-uEYu3t"
+              ~ "MODEL_ID"                = "us.amazon.nova-lite-v1:0" -> "gemini-3.5-flash-lite"
+                # (1 unchanged element hidden)
+            }
+        }
+
+        # (3 unchanged blocks hidden)
+    }
+```
+
+- 適用の結果：`terraform apply day7_gemini.tfplan` で `Apply complete! Resources: 1 added, 1 changed, 0 destroyed.` となり、`terraform output model_id` が `gemini-3.5-flash-lite` になった。想定外の削除・置換はなかった。
+- 動作の結果（同じ質問「こんにちは」、会話をクリアしてから送信、2026-12-01 16:16）：応答は「こんにちは！何かお手伝いできることはありますか？」と返った。Lite の応答（「こんにちは！今日はどのようなお手伝いができますか？何か質問があれば、遠慮なく聞いてくださいね。元気に過ごせていますか？」）よりずっと短く、問いかけだけで終わる簡潔な返答だった。ログは次のとおり。
+
+```text
+2026-12-01T07:16:52.380000+00:00 2026/12/01/[$LATEST]54cfdc38990749c791d5e2e500d26fa3 Using model: gemini-3.5-flash-lite
+2026-12-01T07:16:55.578000+00:00 2026/12/01/[$LATEST]54cfdc38990749c791d5e2e500d26fa3 Gemini response: {"candidates": [{"content": {"parts": [{"text": "こんにちは！何かお手伝いできることはありますか？", "thoughtSignature": "EqQBCqEBAVjVB3saZP3t1Yv9MZYwmnxFU0P7SS0MN7cU0/ravkibkXsm4JPNYYp1s+4C5KPjpGJ3xU+i4HPuR9EP09zXrs+PjRfl5B40+/rqkWkqHzMx/RpDkC2ShIk2CLprYZLcRAEmhou6XYh9J3cYs04fgCbHM4nQiU7wO81g2nITzyJGgnxJYBZqWXXs8Ll0xhnXwox6HcnpMCGtKA2AAKFdH9g="}], "role": "model"}, "finishReason": "STOP", "index": 0}], "usageMetadata": {"promptTokenCount": 2, "candidatesTokenCount": 11, "totalTokenCount": 13, "promptTokensDetails": [{"modality": "TEXT", "tokenCount": 2}], "serviceTier": "standard"}, "modelVersion": "gemini-3.5-flash-lite", "responseId": "ZnQOa7apN-aD1sgPkv2osQI"}
+2026-12-01T07:16:55.592000+00:00 2026/12/01/[$LATEST]54cfdc38990749c791d5e2e500d26fa3 REPORT RequestId: ab5bb829-221d-40b6-bdff-a19316eb0752	Duration: 3213.02 ms	Billed Duration: 3579 ms	Memory Size: 128 MB	Max Memory Used: 91 MB	Init Duration: 365.54 ms
+```
+
+- トークン数と実行時間の比較（同じ質問「こんにちは」、会話をクリアした状態）：Lite は入力 2・出力 36・合計 38 トークン、Micro は入力 2・出力 23・合計 25 トークン、Gemini は入力 2・出力 11・合計 13 トークン。Gemini の出力が最も短かった。実行時間は、Gemini がコールドスタートで Duration 3213.02 ms（Init Duration 365.54 ms、Billed Duration 3579 ms）で、Lite のコールドスタート（2553.34 ms）や Micro のコールドスタート（2425.14 ms）よりやや長かった（Secrets Manager からのキー読み出しと Gemini API への往復が加わるためと考えられる）。
+- 戻し方：`simplechat/lambda/index.py` と `simplechat/terraform/lambda.tf` を `git checkout` で Bedrock 版に戻し、`terraform.tfvars` の `model_id` を `us.amazon.nova-lite-v1:0` に戻して、`terraform plan` で差分（Secrets Manager 追加分の削除と Lambda の更新）を読んでから `terraform apply` で再デプロイした。戻し後のチャット（2026-12-01 16:25、会話をクリアして「こんにちは」を送信）では、ログの `Using model:` が `us.amazon.nova-lite-v1:0` に戻っていることを確かめた（入力 2・出力 34・合計 36 トークン、Duration 2643.33 ms、Init Duration 391.48 ms）。
+- シークレットの扱い：Secrets Manager のシークレット `simplechat/gemini-api-key` は、片付け時の判断事項のため削除せず残してある。Lambda を Bedrock に戻したあとは、このシークレットを参照するリソースはない。
 
 ### 発展2 の記録
 
