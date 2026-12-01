@@ -76,6 +76,7 @@ resource "aws_lambda_function" "chat" {
   runtime     = "python3.14"
   handler     = "index.lambda_handler"
   timeout     = var.lambda_timeout_seconds
+  publish     = true
   memory_size = 128
 
   filename         = data.archive_file.chat_lambda.output_path
